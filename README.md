@@ -1,76 +1,56 @@
-# Go Recursive DNS Resolver
+# DNS Resolver
 
-A high-performance, custom-built Recursive DNS Resolver written in Go.
+A Go command-line tool that resolves a hostname to an IPv4 address. It builds DNS packets by hand, sends them over UDP, and prints each nameserver it queries. You can follow a lookup from the DNS root to the server that supplies the answer.
 
-Unlike standard DNS clients that rely on 3rd-party resolvers (like Google's `8.8.8.8` or Cloudflare's `1.1.1.1`), this tool performs the resolution process **from scratch**. It traverses the entire DNS hierarchy—starting from the Root Servers, moving to TLDs, and finally querying Authoritative Nameservers—to discover IP addresses manually.
+## Run a lookup
 
-It demonstrates deep systems programming concepts including raw UDP socket communication, binary packet parsing, and in-memory caching.
+Use Go 1.23 or newer on a network that allows direct DNS queries over UDP port 53.
 
-## 🚀 Features
-
-- **Recursive Resolution Engine:** Implements the full "iterative" query logic (Root -> TLD -> Auth).
-- **Raw Packet Manipulation:** Manually constructs and parses DNS headers and question/answer sections (handling bytes, not strings).
-- **CNAME Handling:** Automatically follows canonical name aliases (e.g., resolving `www.facebook.com` -> `star-mini...` -> IP).
-- **In-Memory Caching:** Implements a thread-safe cache with TTL (Time-To-Live) support to provide instant responses for repeated queries.
-- **Custom Protocol Implementation:** Zero reliance on external DNS libraries (`net/http` or `github.com/miekg/dns` are NOT used).
-
-## 📸 Demo & Screenshots
-
-### 1. The Resolution Journey (Trace)
-
-_This screenshot shows the resolver traversing from the Root Server down to the final IP._
-
-![Before Cache](images/Screenshot%202026-01-01%20231006.png)
-
-### 2. Advanced CNAME Resolution
-
-_This screenshot demonstrates the resolver handling a complex CNAME alias. It detects that `www.facebook.com` points to `star-mini.c10r.facebook.com`, automatically restarts the entire recursive process for the new name, and successfully resolves the final IP._
-
-![Complex CNAME Resolution](images/Screenshot%202026-01-02%20092158.png)
-
-## 🛠️ Installation & Usage
-
-### Prerequisites
-
-- Go 1.20 or higher
-
-### Running the Resolver
-
-Clone the repository and run the `main.go` file with a target domain:
-
-```bash
-# Basic Usage
+```sh
+git clone https://github.com/Khush-Ojha/DNS-Resolver.git
+cd DNS-Resolver
 go run main.go google.com
-
-# Test CNAME handling
-go run main.go [www.facebook.com](https://www.facebook.com)
 ```
 
-## The Working
+Pass a bare hostname without a URL scheme, path, or trailing dot. A successful run ends with a `FINAL RESULT` line and the elapsed time.
 
-This project bypasses the OS's default DNS stub resolver. Here is the lifecycle of a request:
+## Read the trace
 
-1. Packet Construction: The program builds a raw DNS query packet (Header + Question) encoded in Big Endian binary format.
+Here is one run, with the timing omitted. The servers and answer can change.
 
-2. Root Query: It sends this packet via UDP to a hardcoded Root Server (198.41.0.4).
+```text
+Querying 198.41.0.4 for google.com...
+Querying 192.41.162.30 for google.com...
+Querying 216.239.34.10 for google.com...
 
-3. Iterative Loop:
-
-   - The server replies not with the answer, but with a referral (Authoritative Section).
-
-   - The program parses this referral to find the next Nameserver IP.
-
-   - It repeats the query to this new server.
-
-4. Handling Aliases (CNAME): If a server responds with a CNAME record (Type 5), the resolver detects this, extracts the alias domain, and restarts the recursion process for that new name.
-
-5. Caching: Once an A Record (IP) is found, it is stored in a sync.RWMutex protected map with an expiration timestamp based on the record's TTL.
-
-## Project Structure
-
-```bash
-├── main.go # Entry point, recursive loop logic, and caching layer
-├── go.mod # Go module definition
-└── dns/
-└── message.go # Low-level packet parsing (Header, Question, Records) and byte manipulation
+FINAL RESULT: google.com -> 192.178.177.139
 ```
+
+| Server | What the resolver learned |
+| --- | --- |
+| Root · `198.41.0.4` | Where to ask about `.com` |
+| Registry · `192.41.162.30` | Where to ask about `google.com` |
+| Authoritative · `216.239.34.10` | An IPv4 address for `google.com` |
+
+If a server answers with a `CNAME`, the resolver starts again at the root with the alias target. Try `go run main.go www.facebook.com`. The screenshots below show earlier runs, including an alias that required a second trip through the hierarchy.
+
+<details>
+<summary>See the original terminal traces</summary>
+
+![Root, .com, and authoritative queries for google.com](images/Screenshot%202026-01-01%20231006.png)
+
+![The resolver follows a CNAME for www.facebook.com and restarts at the root](images/Screenshot%202026-01-02%20092158.png)
+
+</details>
+
+## How it works
+
+- **Packets.** [The DNS codec](dns/message.go#L41) encodes an A-record question in network byte order. Its [name decoder](dns/message.go#L171) follows compression pointers in replies.
+- **Referrals.** [The lookup loop](main.go#L70) uses the first IPv4 address in the additional records when the reply includes an authority section. It stops if it cannot find a usable address. It does not look up a missing nameserver address separately.
+- **Caching.** [The cache](main.go#L24) serves an address until its record’s time to live (TTL) expires. Each command performs one lookup and exits, so each run starts with an empty cache.
+
+The [cache test and reproduction steps](https://github.com/Khush-Ojha/Khush-Ojha/blob/2a764b0c1640a0f2245a8a3c5f0cf9955e82a0f3/evidence/README.md#dns-cache) check a miss, a hit, and an expired entry in one process.
+
+## Troubleshooting
+
+Each [UDP read](main.go#L134) has a two-second deadline. If the first query times out while your browser still works, check whether your network permits direct queries to `198.41.0.4`. This resolver sends its own packets instead of using the system DNS service.
